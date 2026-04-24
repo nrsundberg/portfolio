@@ -1,0 +1,42 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "noah-dev-r3",
+  "main": "./workers/app.ts",
+  "compatibility_date": "2025-04-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "noah_dev",
+      // Run: wrangler d1 create noah_dev
+      // Then paste the returned id here.
+      "database_id": "YOUR_D1_DATABASE_ID_HERE",
+      "migrations_dir": "./migrations"
+    }
+  ],
+  "unsafe": {
+    "bindings": [
+      {
+        "name": "CHAT_RL",
+        "type": "ratelimit",
+        "namespace_id": "1001",
+        "simple": { "limit": 20, "period": 60 }
+      }
+    ]
+  },
+  "vars": {
+    "APP_NAME": "noahOS"
+  }
+  // Secrets (set via `wrangler secret put <NAME>`):
+  //   ANTHROPIC_API_KEY   - your Anthropic API key
+  //   ADMIN_PASSWORD      - password for /admin
+  //   SESSION_SECRET      - random 32+ char string for signing cookies
+  //   IP_HASH_SALT        - random 32+ char string for hashing visitor IPs
+}

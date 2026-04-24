@@ -1,0 +1,7 @@
+# Copy to .dev.vars for local dev. .dev.vars is gitignored.
+# For production, set these via: wrangler secret put <NAME>
+
+ANTHROPIC_API_KEY=sk-ant-api03-REPLACE_ME
+ADMIN_PASSWORD=change-me-before-deploying
+SESSION_SECRET=generate-a-long-random-string-at-least-32-chars
+IP_HASH_SALT=another-long-random-string-at-least-32-chars

@@ -1,0 +1,10 @@
+node_modules
+.wrangler
+public/assets
+.dev.vars
+.env
+.DS_Store
+*.log
+db/*.sqlite
+db/*.sqlite-*
+.idea

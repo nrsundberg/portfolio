@@ -1,0 +1,27 @@
+{
+  "name": "noah-dev-r3",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build:assets": "esbuild app/assets/*.tsx --outbase=app/assets --outdir=public/assets --bundle --minify --splitting --format=esm --entry-names='[dir]/[name]' --chunk-names='chunks/[name]-[hash]' --sourcemap",
+    "build:assets:watch": "pnpm run build:assets --watch",
+    "typecheck": "tsc --noEmit",
+    "deploy": "pnpm run build:assets && wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply noah_dev --local",
+    "db:migrate:remote": "wrangler d1 migrations apply noah_dev --remote",
+    "db:console:local": "wrangler d1 execute noah_dev --local --command \"SELECT name FROM sqlite_master WHERE type='table'\"",
+    "db:reset:local": "rm -rf .wrangler/state/v3/d1 && pnpm run db:migrate:local"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.40.0",
+    "remix": "next"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250415.0",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.10",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.0.0"
+  }
+}
