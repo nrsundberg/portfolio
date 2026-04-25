@@ -102,7 +102,7 @@ const PROJECTS = [
   { slug: 'tabledeck',      name: 'Tabledeck',          desc: 'Real-time interactive card games — play online or use as a deployed scoreboard.', url: 'https://tabledeck.us' },
   { slug: 'pickup-roster',  name: 'Pickup Roster',      desc: 'Helps schools run the end-of-day car line better, more securely, and safer.',     url: 'https://pickuproster.com' },
   { slug: 'church-finder',  name: 'Based Church Finder', desc: 'Aggregates SBC / 9Marks / Founders Ministry data to help find like-minded churches.', url: 'https://basedchurchfinder.com' },
-  { slug: 'elle',           name: 'Elle · portfolio',   desc: "Portfolio site for Elle, Noah's wife.",                                             url: 'https://elle-portfolio.fly.dev' },
+  { slug: 'elle',           name: 'Elle · portfolio',   desc: "Portfolio site for Elle, Noah's wife.",                                             url: 'https://elle.sundbergsco.com' },
   { slug: 'cliper',         name: 'Cliper',             desc: 'A connection platform for music artists to pay for UGC.',                          url: 'https://cliper.app' },
   { slug: 'sam-barber',     name: 'Sam Barber Files',   desc: 'Hyper-niche site for country artist Sam Barber to release unreleased content to fans.', url: 'https://sambarberfiles.com' },
 ]
@@ -272,7 +272,7 @@ church. currently pulls from sbc, 9marks, and founders ministry.
 open with: open church-finder
     `),
     'elle-portfolio.md': file(`
-elle portfolio — https://elle-portfolio.fly.dev
+elle portfolio — https://elle.sundbergsco.com
 
 a portfolio site noah built for his wife elle.
 
@@ -468,6 +468,38 @@ function formatTree(path: string, entry: FsEntry, indent: string, isLast: boolea
 export const Desktop = clientEntry(
   '/assets/desktop.js#Desktop',
   function Desktop(handle: Handle) {
+    // ---- viewport / sizing helpers ----
+    // Used to clamp window defaults to the actual viewport (so phones don't
+    // get 900-px-wide browsers off-screen) and to detect mobile for the
+    // auto-fullscreen + no-dock behavior.
+    function getViewport() {
+      const w = typeof window !== 'undefined' ? window.innerWidth : 1440
+      const h = typeof window !== 'undefined' ? window.innerHeight : 900
+      return { w, h, isMobile: w < 768 }
+    }
+    const MENUBAR_PX = 30
+    const DOCK_PX = 70 // dock height + bottom gap; only relevant on desktop
+    const MARGIN_PX = 8
+
+    function clampWinSize(defaultW: number, defaultH: number) {
+      const vp = getViewport()
+      const maxW = Math.max(240, vp.w - MARGIN_PX * 2)
+      const maxH = Math.max(200, vp.h - MENUBAR_PX - (vp.isMobile ? MARGIN_PX : DOCK_PX) - MARGIN_PX)
+      return { w: Math.min(defaultW, maxW), h: Math.min(defaultH, maxH) }
+    }
+
+    // The "windowed" rect that the green-+ maximize toggle restores to on
+    // mobile. Roughly 92% wide, 70% tall, centered horizontally, parked just
+    // under the menubar.
+    function mobileWindowedPrev() {
+      const vp = getViewport()
+      const w = Math.max(280, Math.floor(vp.w * 0.92))
+      const h = Math.max(360, Math.floor(vp.h * 0.70))
+      const x = Math.max(MARGIN_PX, Math.floor((vp.w - w) / 2))
+      const y = MENUBAR_PX + 16
+      return { x, y, w, h }
+    }
+
     // ---- window list (multi-instance) ----
     let topZ = 10
     let wins: Win[] = [
@@ -485,13 +517,24 @@ export const Desktop = clientEntry(
       browser: { x: 200, y: 90 },
     }
 
-    // Re-center once we know the viewport width (client only).
+    // Re-center once we know the viewport width (client only). On mobile we
+    // pin chat-1 to fullscreen instead of trying to center a desktop-sized
+    // window; the green-+ toggle restores to mobileWindowedPrev().
     handle.queueTask(() => {
-      const vw = window.innerWidth
+      const vp = getViewport()
       const c1 = wins.find((w) => w.id === 'chat-1')
-      if (c1) { c1.x = Math.max(16, vw / 2 - 300); lastSpawn.chat.x = c1.x; lastSpawn.chat.y = c1.y }
+      if (c1) {
+        if (vp.isMobile) {
+          c1.x = 0; c1.y = MENUBAR_PX
+          c1.w = vp.w; c1.h = vp.h - MENUBAR_PX
+          c1.prev = mobileWindowedPrev()
+        } else {
+          c1.x = Math.max(16, vp.w / 2 - c1.w / 2)
+        }
+        lastSpawn.chat.x = c1.x; lastSpawn.chat.y = c1.y
+      }
       const p = wins.find((w) => w.id === 'projects')
-      if (p) p.x = Math.max(60, vw - 532)
+      if (p && !vp.isMobile) p.x = Math.max(60, vp.w - p.w - 72)
       handle.update()
     })
 
@@ -505,43 +548,71 @@ export const Desktop = clientEntry(
     // ---- factories ----
     function makeChat(id: string, x: number, y: number): ChatInstance {
       topZ++
-      return {
-        id, kind: 'chat', title: titleFor('chat', id),
+      const vp = getViewport()
+      const sized = clampWinSize(600, 470)
+      const base = { id, kind: 'chat' as const, title: titleFor('chat', id),
         visible: true, minimized: false,
-        x, y, w: 600, h: 470, z: topZ,
-        mode: 'chat',
-        messages: [],
+        mode: 'chat' as const,
+        messages: [] as Msg[],
         streaming: false,
-        chatError: null,
+        chatError: null as string | null,
         termCwd: '/',
-        termLines: [],
+        termLines: [] as TermLine[],
+        z: topZ,
       }
+      if (vp.isMobile) {
+        return {
+          ...base,
+          x: 0, y: MENUBAR_PX, w: vp.w, h: vp.h - MENUBAR_PX,
+          prev: mobileWindowedPrev(),
+        }
+      }
+      return { ...base, x, y, w: sized.w, h: sized.h }
     }
 
     function makeBrowser(id: string, x: number, y: number): BrowserInstance {
       topZ++
-      return {
-        id, kind: 'browser', title: titleFor('browser', id),
+      const vp = getViewport()
+      const sized = clampWinSize(900, 620)
+      const base = { id, kind: 'browser' as const, title: titleFor('browser', id),
         visible: true, minimized: false,
-        x, y, w: 900, h: 620, z: topZ,
         currentUrl: null,
         currentCard: null,
-        iframeState: 'idle',
+        iframeState: 'idle' as const,
         iframeNonce: 0,
-        urlStack: [],
+        urlStack: [] as string[],
         stackIndex: -1,
         browsing: false,
-        browseError: null,
-        iframeTimeoutId: null,
-        urlInputNode: null,
+        browseError: null as string | null,
+        iframeTimeoutId: null as ReturnType<typeof setTimeout> | null,
+        urlInputNode: null as HTMLInputElement | null,
+        z: topZ,
       }
+      if (vp.isMobile) {
+        return {
+          ...base,
+          x: 0, y: MENUBAR_PX, w: vp.w, h: vp.h - MENUBAR_PX,
+          prev: mobileWindowedPrev(),
+        }
+      }
+      return { ...base, x, y, w: sized.w, h: sized.h }
     }
 
     function makeSimple(id: string, title: string, x: number, y: number, w: number, h: number, z: number): SimpleWin {
+      const vp = getViewport()
+      const sized = clampWinSize(w, h)
+      if (vp.isMobile) {
+        return {
+          id, kind: id as 'resume' | 'projects' | 'photos', title,
+          visible: false, minimized: false,
+          x: 0, y: MENUBAR_PX, w: vp.w, h: vp.h - MENUBAR_PX, z,
+          prev: mobileWindowedPrev(),
+        }
+      }
       return {
         id, kind: id as 'resume' | 'projects' | 'photos', title,
         visible: false, minimized: false,
-        x, y, w, h, z,
+        x, y, w: sized.w, h: sized.h, z,
       }
     }
 
@@ -591,13 +662,14 @@ export const Desktop = clientEntry(
 
     function cascadePoint(kind: 'chat' | 'browser'): { x: number; y: number } {
       const last = lastSpawn[kind]
-      const vw = typeof window !== 'undefined' ? window.innerWidth : 1440
-      const vh = typeof window !== 'undefined' ? window.innerHeight : 900
+      const { w: vw, h: vh } = getViewport()
       let nx = last.x + 24
       let ny = last.y + 24
-      // bounce back to upper-left if we're running off-screen
-      if (nx + 400 > vw) nx = 60
-      if (ny + 200 > vh) ny = 60
+      // bounce back to upper-left if the cascade is running off-screen.
+      // We don't assume a particular window width here — the new window
+      // size is already clamped by clampWinSize().
+      if (nx > vw - 60) nx = 16
+      if (ny > vh - 100) ny = 60
       lastSpawn[kind] = { x: nx, y: ny }
       return { x: nx, y: ny }
     }
@@ -675,6 +747,15 @@ export const Desktop = clientEntry(
       w.visible = true
       w.minimized = false
       w.z = topZ
+      // On mobile, re-pin to fullscreen each open. The window may have been
+      // seeded before the viewport was known (SSR), or the orientation may
+      // have changed since last open.
+      const vp = getViewport()
+      if (vp.isMobile) {
+        w.x = 0; w.y = MENUBAR_PX
+        w.w = vp.w; w.h = vp.h - MENUBAR_PX
+        if (!w.prev) w.prev = mobileWindowedPrev()
+      }
       handle.update()
     }
 
@@ -1787,15 +1868,23 @@ function Win() {
     // Starts a resize drag along one of the 8 directions. We snapshot the
     // window's origin rect, then translate pointer delta into {x,y,w,h}
     // mutations that the parent applies via onResize().
+    //
+    // Pointer Events (instead of mouse) so touch + pen drags work the same
+    // way without needing separate touch handlers. We capture the pointerId
+    // from the down event and ignore subsequent pointermove/up/cancel events
+    // whose pointerId doesn't match — keeps a second finger from hijacking
+    // the drag.
     function beginResize(dir: ResizeDir) {
-      return (ev: MouseEvent) => {
-        // Don't let mousedown bubble to the window's focus/drag handlers.
+      return (ev: PointerEvent) => {
+        // Don't let pointerdown bubble to the window's focus/drag handlers.
         ev.preventDefault()
         ev.stopPropagation()
         onFocus()
+        const pointerId = ev.pointerId
         const startX = ev.clientX, startY = ev.clientY
         const origX = state.x, origY = state.y, origW = state.w, origH = state.h
-        const move = (m: MouseEvent) => {
+        const move = (m: PointerEvent) => {
+          if (m.pointerId !== pointerId) return
           const dx = m.clientX - startX
           const dy = m.clientY - startY
           const next: { x?: number; y?: number; w?: number; h?: number } = {}
@@ -1805,33 +1894,41 @@ function Win() {
           if (dir.includes('n')) { next.h = origH - dy; next.y = origY + dy }
           onResize(next)
         }
-        const up = () => {
-          window.removeEventListener('mousemove', move)
-          window.removeEventListener('mouseup', up)
+        const up = (u: PointerEvent) => {
+          if (u.pointerId !== pointerId) return
+          window.removeEventListener('pointermove', move)
+          window.removeEventListener('pointerup', up)
+          window.removeEventListener('pointercancel', up)
         }
-        window.addEventListener('mousemove', move)
-        window.addEventListener('mouseup', up)
+        window.addEventListener('pointermove', move)
+        window.addEventListener('pointerup', up)
+        window.addEventListener('pointercancel', up)
       }
     }
 
     return (
-      <div class={cls} style={style} mix={[on<HTMLElement, 'mousedown'>('mousedown', () => onFocus())]}>
+      <div class={cls} style={style} mix={[on<HTMLElement, 'pointerdown'>('pointerdown', () => onFocus())]}>
         <div
           class="title"
-          mix={[on<HTMLElement, 'mousedown'>('mousedown', (ev) => {
+          mix={[on<HTMLElement, 'pointerdown'>('pointerdown', (ev) => {
             const target = ev.target as HTMLElement
             if (target.closest('.dots')) return
+            const pointerId = ev.pointerId
             const startX = ev.clientX, startY = ev.clientY
             const origX = state.x, origY = state.y
-            const move = (m: MouseEvent) => {
+            const move = (m: PointerEvent) => {
+              if (m.pointerId !== pointerId) return
               onDrag(origX + m.clientX - startX, Math.max(32, origY + m.clientY - startY))
             }
-            const up = () => {
-              window.removeEventListener('mousemove', move)
-              window.removeEventListener('mouseup', up)
+            const up = (u: PointerEvent) => {
+              if (u.pointerId !== pointerId) return
+              window.removeEventListener('pointermove', move)
+              window.removeEventListener('pointerup', up)
+              window.removeEventListener('pointercancel', up)
             }
-            window.addEventListener('mousemove', move)
-            window.addEventListener('mouseup', up)
+            window.addEventListener('pointermove', move)
+            window.addEventListener('pointerup', up)
+            window.addEventListener('pointercancel', up)
             ev.preventDefault()
           })]}
         >
@@ -1844,14 +1941,14 @@ function Win() {
         </div>
         <div class="body">{children as never}</div>
         {/* 8 resize handles — 4 edges + 4 corners */}
-        <div class="resize n"  mix={[on<HTMLDivElement, 'mousedown'>('mousedown', beginResize('n'))]}  />
-        <div class="resize s"  mix={[on<HTMLDivElement, 'mousedown'>('mousedown', beginResize('s'))]}  />
-        <div class="resize e"  mix={[on<HTMLDivElement, 'mousedown'>('mousedown', beginResize('e'))]}  />
-        <div class="resize w"  mix={[on<HTMLDivElement, 'mousedown'>('mousedown', beginResize('w'))]}  />
-        <div class="resize ne" mix={[on<HTMLDivElement, 'mousedown'>('mousedown', beginResize('ne'))]} />
-        <div class="resize nw" mix={[on<HTMLDivElement, 'mousedown'>('mousedown', beginResize('nw'))]} />
-        <div class="resize se" mix={[on<HTMLDivElement, 'mousedown'>('mousedown', beginResize('se'))]} />
-        <div class="resize sw" mix={[on<HTMLDivElement, 'mousedown'>('mousedown', beginResize('sw'))]} />
+        <div class="resize n"  mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', beginResize('n'))]}  />
+        <div class="resize s"  mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', beginResize('s'))]}  />
+        <div class="resize e"  mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', beginResize('e'))]}  />
+        <div class="resize w"  mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', beginResize('w'))]}  />
+        <div class="resize ne" mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', beginResize('ne'))]} />
+        <div class="resize nw" mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', beginResize('nw'))]} />
+        <div class="resize se" mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', beginResize('se'))]} />
+        <div class="resize sw" mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', beginResize('sw'))]} />
       </div>
     )
   }

@@ -100,7 +100,7 @@ body::before {
 .win.hide { opacity: 0; scale: 0.94; pointer-events: none; }
 .win.mini { opacity: 0; scale: 0.3; translate: 0 60vh; pointer-events: none; }
 .win .title { height: 34px; display: flex; align-items: center; gap: 0.5rem; padding: 0 0.75rem;
-  background: rgba(255,255,255,0.4); border-bottom: 1px solid var(--win-border); cursor: grab; }
+  background: rgba(255,255,255,0.4); border-bottom: 1px solid var(--win-border); cursor: grab; touch-action: none; }
 .win .title:active { cursor: grabbing; }
 .win .dots { display: flex; gap: 6px; margin-right: 0.75rem; }
 .win .dots button {
@@ -113,6 +113,29 @@ body::before {
 .win .dots button:nth-child(3) { background: #28c840; }
 .win .t { font-size: 12.5px; color: var(--fg-dim); font-weight: 500; flex: 1; text-align: center; margin-right: 60px; }
 .win .body { padding: 1.25rem 1.5rem; overflow-y: auto; flex: 1; min-height: 0; }
+.win .resize {
+  position: absolute;
+  z-index: 1;
+  touch-action: none;
+}
+.win .resize.n  { top: 0;       left: 6px;   right: 6px;  height: 6px;  cursor: ns-resize; }
+.win .resize.s  { bottom: 0;    left: 6px;   right: 6px;  height: 6px;  cursor: ns-resize; }
+.win .resize.e  { right: 0;     top: 6px;    bottom: 6px; width: 6px;   cursor: ew-resize; }
+.win .resize.w  { left: 0;      top: 6px;    bottom: 6px; width: 6px;   cursor: ew-resize; }
+.win .resize.ne { top: 0;       right: 0;    width: 12px; height: 12px; cursor: nesw-resize; }
+.win .resize.nw { top: 0;       left: 0;     width: 12px; height: 12px; cursor: nwse-resize; }
+.win .resize.se { bottom: 0;    right: 0;    width: 12px; height: 12px; cursor: nwse-resize; }
+.win .resize.sw { bottom: 0;    left: 0;     width: 12px; height: 12px; cursor: nesw-resize; }
+@media (pointer: coarse) {
+  .win .resize.n,
+  .win .resize.s { height: 10px; }
+  .win .resize.e,
+  .win .resize.w { width: 10px; }
+  .win .resize.ne,
+  .win .resize.nw,
+  .win .resize.se,
+  .win .resize.sw { width: 18px; height: 18px; }
+}
 
 h1.n { font-size: 2.1rem; font-weight: 600; margin: 0 0 0.25rem; letter-spacing: -0.02em; }
 .role { color: var(--fg-dim); font-family: var(--mono); font-size: 12px; }
@@ -215,4 +238,43 @@ body.z-out .win, body.z-out .dock, body.z-out .icons { scale: 0.92; }
 .chat-view .msg.assistant { background: #f5f2e8; border: 1px solid #dfdbce; }
 .chat-view .msg .role { font-family: var(--mono); font-size: 11px; color: #6a6a74; margin-bottom: 0.3rem; }
 .chat-view .msg .content { white-space: pre-wrap; line-height: 1.55; }
+
+@media (max-width: 768px) {
+  /* Allow native scroll + selection on mobile (desktop OS feel doesn't translate). */
+  html, body { user-select: text; }
+  body { overflow: auto; }
+
+  /* Keep menubar visible but collapse to brand + clock. Hide the menu buttons. */
+  .menubar .menu { display: none; }
+  .menubar .status-icon { display: none; }
+  .menubar .brand { padding: 0 0.4rem; font-size: 12px; }
+  .menubar .clock { font-size: 11px; }
+
+  /* Hide the dock entirely — windows are fullscreen on mobile, dock has no role. */
+  .dock { display: none; }
+
+  /* Reflow desktop icons into a tappable grid under the menubar. */
+  .icons {
+    position: fixed;
+    top: 36px;
+    right: 0.5rem;
+    left: 0.5rem;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.6rem;
+    justify-items: center;
+  }
+  .icon { width: auto; }
+  .icon .glyph { width: 48px; height: 48px; border-radius: 10px; }
+  .icon .label { font-size: 11px; }
+
+  /* Window body should allow text selection so users can copy resume / terminal output. */
+  .win .body { user-select: text; -webkit-user-select: text; padding: 1rem 1.1rem; }
+  .win .title { height: 38px; } /* slightly taller for touch tap targets */
+  .win .dots button { width: 14px; height: 14px; } /* easier to tap close/min/max */
+
+  /* Hide window resize handles entirely on mobile — windows are fullscreen by default
+     and resize-on-touch is awkward at this size. Drag still works (title bar). */
+  .win .resize { display: none; }
+}
 `.trim()

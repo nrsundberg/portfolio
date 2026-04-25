@@ -46,7 +46,7 @@ Geography: grew up in Minnesota, met Elle in high school there. Did grad school 
 3. Based Church Finder — https://basedchurchfinder.com
    Aggregates church-finder results to help you find a like-minded, more specific church. Currently pulls from SBC, 9Marks, and Founders Ministry.
 
-4. Elle Portfolio — https://elle-portfolio.fly.dev
+4. Elle Portfolio — https://elle.sundbergsco.com
    A portfolio site Noah built for his wife Elle.
 
 5. Cliper — https://cliper.app

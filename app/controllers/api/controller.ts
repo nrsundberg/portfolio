@@ -450,7 +450,7 @@ const TRUSTED_HOSTS: readonly string[] = [
   'tabledeck.us',
   'pickuproster.com',
   'basedchurchfinder.com',
-  'elle-portfolio.fly.dev',
+  'elle.sundbergsco.com',
   'cliper.app',
   'sambarberfiles.com',
   // noah-dev itself, in case we ever link to a sub-page of the site
