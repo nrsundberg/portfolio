@@ -72,6 +72,7 @@ interface ChatInstance extends BaseWin {
   messages: Msg[]
   streaming: boolean
   chatError: string | null
+  inputFocusToken: number
   termCwd: string
   termLines: TermLine[]
 }
@@ -488,6 +489,31 @@ export const Desktop = clientEntry(
       return { w: Math.min(defaultW, maxW), h: Math.min(defaultH, maxH) }
     }
 
+    function maximizedRect() {
+      const vp = getViewport()
+      if (vp.isMobile) {
+        return { x: 0, y: MENUBAR_PX, w: vp.w, h: vp.h - MENUBAR_PX }
+      }
+      return {
+        x: MARGIN_PX,
+        y: MENUBAR_PX + MARGIN_PX,
+        w: Math.max(280, vp.w - MARGIN_PX * 2),
+        h: Math.max(220, vp.h - MENUBAR_PX - DOCK_PX - MARGIN_PX),
+      }
+    }
+
+    function clampWinPosition(w: BaseWin, x: number, y: number) {
+      const vp = getViewport()
+      const minVisibleX = Math.min(160, Math.max(80, Math.floor(w.w * 0.35)))
+      const minX = Math.min(0, -w.w + minVisibleX)
+      const maxX = Math.max(0, vp.w - minVisibleX)
+      const maxY = Math.max(MENUBAR_PX + 8, vp.h - 72)
+      return {
+        x: Math.min(maxX, Math.max(minX, x)),
+        y: Math.min(maxY, Math.max(MENUBAR_PX + 2, y)),
+      }
+    }
+
     // The "windowed" rect that the green-+ maximize toggle restores to on
     // mobile. Roughly 92% wide, 70% tall, centered horizontally, parked just
     // under the menubar.
@@ -517,20 +543,24 @@ export const Desktop = clientEntry(
       browser: { x: 200, y: 90 },
     }
 
-    // Re-center once we know the viewport width (client only). On mobile we
-    // pin chat-1 to fullscreen instead of trying to center a desktop-sized
-    // window; the green-+ toggle restores to mobileWindowedPrev().
+    // Re-center once we know the viewport width (client only). Chat/browser
+    // windows stay windowed even on narrow viewports; maximize is explicit via
+    // the green button or titlebar double-click.
     handle.queueTask(() => {
       const vp = getViewport()
       const c1 = wins.find((w) => w.id === 'chat-1')
       if (c1) {
-        if (vp.isMobile) {
-          c1.x = 0; c1.y = MENUBAR_PX
-          c1.w = vp.w; c1.h = vp.h - MENUBAR_PX
-          c1.prev = mobileWindowedPrev()
-        } else {
-          c1.x = Math.max(16, vp.w / 2 - c1.w / 2)
-        }
+        const sized = clampWinSize(600, 470)
+        c1.w = sized.w
+        c1.h = sized.h
+        c1.prev = undefined
+        const centered = clampWinPosition(
+          c1,
+          Math.max(MARGIN_PX, Math.floor(vp.w / 2 - c1.w / 2)),
+          c1.y,
+        )
+        c1.x = centered.x
+        c1.y = centered.y
         lastSpawn.chat.x = c1.x; lastSpawn.chat.y = c1.y
       }
       const p = wins.find((w) => w.id === 'projects')
@@ -548,7 +578,6 @@ export const Desktop = clientEntry(
     // ---- factories ----
     function makeChat(id: string, x: number, y: number): ChatInstance {
       topZ++
-      const vp = getViewport()
       const sized = clampWinSize(600, 470)
       const base = { id, kind: 'chat' as const, title: titleFor('chat', id),
         visible: true, minimized: false,
@@ -556,23 +585,18 @@ export const Desktop = clientEntry(
         messages: [] as Msg[],
         streaming: false,
         chatError: null as string | null,
+        inputFocusToken: 0,
         termCwd: '/',
         termLines: [] as TermLine[],
         z: topZ,
       }
-      if (vp.isMobile) {
-        return {
-          ...base,
-          x: 0, y: MENUBAR_PX, w: vp.w, h: vp.h - MENUBAR_PX,
-          prev: mobileWindowedPrev(),
-        }
-      }
-      return { ...base, x, y, w: sized.w, h: sized.h }
+      const rect = { x, y, w: sized.w, h: sized.h }
+      const pos = clampWinPosition({ ...base, ...rect }, x, y)
+      return { ...base, ...rect, ...pos }
     }
 
     function makeBrowser(id: string, x: number, y: number): BrowserInstance {
       topZ++
-      const vp = getViewport()
       const sized = clampWinSize(900, 620)
       const base = { id, kind: 'browser' as const, title: titleFor('browser', id),
         visible: true, minimized: false,
@@ -588,14 +612,9 @@ export const Desktop = clientEntry(
         urlInputNode: null as HTMLInputElement | null,
         z: topZ,
       }
-      if (vp.isMobile) {
-        return {
-          ...base,
-          x: 0, y: MENUBAR_PX, w: vp.w, h: vp.h - MENUBAR_PX,
-          prev: mobileWindowedPrev(),
-        }
-      }
-      return { ...base, x, y, w: sized.w, h: sized.h }
+      const rect = { x, y, w: sized.w, h: sized.h }
+      const pos = clampWinPosition({ ...base, ...rect }, x, y)
+      return { ...base, ...rect, ...pos }
     }
 
     function makeSimple(id: string, title: string, x: number, y: number, w: number, h: number, z: number): SimpleWin {
@@ -677,6 +696,15 @@ export const Desktop = clientEntry(
     // Per-kind instance caps — keeps abuse + browser-memory in check.
     const MAX_CHATS = 8
     const MAX_BROWSERS = 8
+    const ICON_CLICK_DELAY_MS = 190
+    let pendingAppClick: ReturnType<typeof setTimeout> | null = null
+
+    function clearPendingAppClick() {
+      if (pendingAppClick !== null) {
+        clearTimeout(pendingAppClick)
+        pendingAppClick = null
+      }
+    }
 
     function spawnChat(): ChatInstance | null {
       if (chatsOf().length >= MAX_CHATS) {
@@ -724,18 +752,20 @@ export const Desktop = clientEntry(
 
     // Click handler factory for the chat/browser desktop-icon + dock-icon.
     // - single click (detail=1): focus the front-most existing window, or spawn
-    //   if none exists (this is also the first click in a double-click sequence)
+    //   if none exists, after a short delay so a double-click can cancel it.
     // - second click in a double-click (detail=2): always spawn a new instance,
     //   matching the OS behavior of "open another window".
-    // The first click of a double-click still runs (focus), and the second
-    // click's spawn lands on top — net result: fresh window, focused.
     function multiAppClick(kind: 'chat' | 'browser') {
       return (ev: MouseEvent) => {
+        clearPendingAppClick()
         if (ev.detail >= 2) {
           if (kind === 'chat') spawnChat()
           else spawnBrowser()
         } else {
-          appClick(kind)
+          pendingAppClick = setTimeout(() => {
+            pendingAppClick = null
+            appClick(kind)
+          }, ICON_CLICK_DELAY_MS)
         }
       }
     }
@@ -800,9 +830,11 @@ export const Desktop = clientEntry(
     function focusWindow(id: string) {
       const w = byId(id)
       if (!w) return
+      if (w.visible && !w.minimized && topWindow()?.id === id) return
       topZ++
       w.visible = true
       w.minimized = false
+      if (w.kind === 'chat') w.inputFocusToken++
       w.z = topZ
       handle.update()
     }
@@ -818,10 +850,11 @@ export const Desktop = clientEntry(
         w.prev = undefined
       } else {
         w.prev = { x: w.x, y: w.y, w: w.w, h: w.h }
-        w.x = 10
-        w.y = 40
-        w.w = window.innerWidth - 20
-        w.h = window.innerHeight - 130
+        const next = maximizedRect()
+        w.x = next.x
+        w.y = next.y
+        w.w = next.w
+        w.h = next.h
       }
       w.z = topZ
       handle.update()
@@ -830,8 +863,9 @@ export const Desktop = clientEntry(
     function dragWindow(id: string, x: number, y: number) {
       const w = byId(id)
       if (!w) return
-      w.x = x
-      w.y = y
+      const next = clampWinPosition(w, x, y)
+      w.x = next.x
+      w.y = next.y
       handle.update()
     }
 
@@ -845,8 +879,11 @@ export const Desktop = clientEntry(
       const MIN_H = 180
       if (next.w !== undefined) w.w = Math.max(MIN_W, next.w)
       if (next.h !== undefined) w.h = Math.max(MIN_H, next.h)
-      if (next.x !== undefined) w.x = next.x
-      if (next.y !== undefined) w.y = Math.max(32, next.y)
+      if (next.x !== undefined || next.y !== undefined) {
+        const clamped = clampWinPosition(w, next.x ?? w.x, next.y ?? w.y)
+        if (next.x !== undefined) w.x = clamped.x
+        if (next.y !== undefined) w.y = clamped.y
+      }
       // If a "prev" snapshot exists from a previous maximize, clear it so the
       // green-dot toggle doesn't snap the window back to a stale size.
       w.prev = undefined
@@ -860,6 +897,7 @@ export const Desktop = clientEntry(
         handle.update()
       }, 30_000)
       handle.signal.addEventListener('abort', () => clearInterval(clockInterval))
+      handle.signal.addEventListener('abort', () => clearPendingAppClick())
 
       addEventListeners(window, handle.signal, {
         click(e: Event) {
@@ -1081,6 +1119,7 @@ export const Desktop = clientEntry(
     /** Called from the chat-mode input on submit. Intercepts `exit` to flip to terminal. */
     function handleChatSubmit(inst: ChatInstance, value: string) {
       const v = value.trim()
+      inst.inputFocusToken++
       if (v.toLowerCase() === 'exit') {
         enterTerminal(inst)
         return
@@ -1287,6 +1326,7 @@ export const Desktop = clientEntry(
               ) : (
                 winMenuEntries.map((e) => (
                   <Item
+                    key={e.id}
                     label={e.label}
                     kbd={e.minimized ? '○' : '●'}
                     check={e.isTop}
@@ -1335,7 +1375,9 @@ export const Desktop = clientEntry(
           {/* CHAT WINDOWS — one per instance */}
           {chats.map((inst) => (
             <ChatWindow
+              key={inst.id}
               inst={inst}
+              active={top?.id === inst.id}
               onFocus={() => focusWindow(inst.id)}
               onClose={() => closeWindow(inst.id)}
               onMini={() => miniWindow(inst.id)}
@@ -1351,6 +1393,7 @@ export const Desktop = clientEntry(
           {/* RESUME WINDOW */}
           {resume && (
             <Win id={resume.id} state={resume}
+                 active={top?.id === resume.id}
                  onFocus={() => focusWindow(resume.id)} onClose={() => closeWindow(resume.id)}
                  onMini={() => miniWindow(resume.id)} onMax={() => maximizeToggle(resume.id)}
                  title={resume.title}
@@ -1386,6 +1429,7 @@ export const Desktop = clientEntry(
           {/* PROJECTS WINDOW */}
           {projects && (
             <Win id={projects.id} state={projects}
+                 active={top?.id === projects.id}
                  onFocus={() => focusWindow(projects.id)} onClose={() => closeWindow(projects.id)}
                  onMini={() => miniWindow(projects.id)} onMax={() => maximizeToggle(projects.id)}
                  title={projects.title}
@@ -1396,6 +1440,7 @@ export const Desktop = clientEntry(
                 // but the default click is hijacked to open inside a noahOS
                 // browser window instead of a new browser tab.
                 <a
+                  key={p.slug}
                   class="project-card"
                   href={p.url}
                   rel="noreferrer"
@@ -1420,6 +1465,7 @@ export const Desktop = clientEntry(
           {/* PHOTOS WINDOW */}
           {photos && (
             <Win id={photos.id} state={photos}
+                 active={top?.id === photos.id}
                  onFocus={() => focusWindow(photos.id)} onClose={() => closeWindow(photos.id)}
                  onMini={() => miniWindow(photos.id)} onMax={() => maximizeToggle(photos.id)}
                  title={photos.title}
@@ -1440,7 +1486,9 @@ export const Desktop = clientEntry(
           {/* BROWSER WINDOWS — one per instance */}
           {browsers.map((inst) => (
             <BrowserWindow
+              key={inst.id}
               inst={inst}
+              active={top?.id === inst.id}
               onFocus={() => focusWindow(inst.id)}
               onClose={() => closeWindow(inst.id)}
               onMini={() => miniWindow(inst.id)}
@@ -1493,6 +1541,7 @@ export const Desktop = clientEntry(
 
 interface ChatWindowProps {
   inst: ChatInstance
+  active: boolean
   onFocus: () => void
   onClose: () => void
   onMini: () => void
@@ -1512,6 +1561,7 @@ function ChatWindow() {
       <Win
         id={inst.id}
         state={inst}
+        active={props.active}
         term
         onFocus={props.onFocus}
         onClose={props.onClose}
@@ -1522,9 +1572,14 @@ function ChatWindow() {
         onResize={props.onResize}
       >
         {isTerm ? (
-          <TerminalBody inst={inst} onTerminalRun={props.onTerminalRun} />
+          <TerminalBody inst={inst} active={props.active} onTerminalRun={props.onTerminalRun} />
         ) : (
-          <ChatBody inst={inst} onChatSubmit={props.onChatSubmit} onEnterTerminal={props.onEnterTerminal} />
+          <ChatBody
+            inst={inst}
+            active={props.active}
+            onChatSubmit={props.onChatSubmit}
+            onEnterTerminal={props.onEnterTerminal}
+          />
         )}
       </Win>
     )
@@ -1535,6 +1590,7 @@ function ChatWindow() {
 
 interface ChatBodyProps {
   inst: ChatInstance
+  active: boolean
   onChatSubmit: (value: string) => void
   onEnterTerminal: () => void
 }
@@ -1542,22 +1598,32 @@ interface ChatBodyProps {
 function ChatBody(handle: Handle) {
   let inputNode: HTMLInputElement | null = null
   let hasFocusedOnce = false
-  handle.queueTask(() => {
-    if (inputNode && !hasFocusedOnce) {
-      inputNode.focus()
-      hasFocusedOnce = true
-    }
-  })
-  return (props: ChatBodyProps) => {
+  let seenFocusToken = -1
+
+  function queueInputFocus(inst: ChatInstance, active: boolean, force = false) {
     handle.queueTask(() => {
-      if (inputNode && !hasFocusedOnce) {
-        inputNode.focus()
+      if (!inputNode || !active || inst.minimized || !inst.visible) return
+      if (force || !hasFocusedOnce || seenFocusToken !== inst.inputFocusToken) {
+        inputNode.focus({ preventScroll: true })
         hasFocusedOnce = true
+        seenFocusToken = inst.inputFocusToken
       }
     })
+  }
+
+  return (props: ChatBodyProps) => {
     const { inst } = props
+    queueInputFocus(inst, props.active)
     return (
-      <>
+      <div
+        mix={[
+          on<HTMLDivElement>('click', (e) => {
+            const t = e.target as HTMLElement
+            if (t.tagName === 'INPUT') return
+            queueInputFocus(inst, props.active, true)
+          }),
+        ]}
+      >
         <div class="line"><span class="g">noah@noahOS</span><span class="d">:~$</span> <span class="y">./chat</span></div>
         <div class="line d">· claude-haiku-4-5 · streaming · id: {inst.id}</div>
         <div class="line d">· context: resume.md + 6 projects · type `exit` for terminal</div>
@@ -1575,8 +1641,8 @@ function ChatBody(handle: Handle) {
             </div>
           </>
         )}
-        {inst.messages.map((m) => (
-          <div class="line" style="margin:.4rem 0">
+        {inst.messages.map((m, i) => (
+          <div key={`${inst.id}-msg-${i}`} class="line" style="margin:.4rem 0">
             {m.role === 'user' ? (
               <><span class="b">visitor ❯</span> {m.content}</>
             ) : (
@@ -1592,12 +1658,14 @@ function ChatBody(handle: Handle) {
           const v = input.value
           input.value = ''
           props.onChatSubmit(v)
+          queueInputFocus(inst, props.active, true)
         })]}>
           <span class="g">visitor ❯</span>
           <input
             placeholder={inst.streaming ? '...' : "ask anything about noah's work (or type `exit`)"}
             maxlength={4000}
             name="msg"
+            data-chat-input={inst.id}
             autocomplete="off"
             mix={[
               ref<HTMLInputElement>((node) => { inputNode = node }),
@@ -1613,7 +1681,7 @@ function ChatBody(handle: Handle) {
             ]}
           />
         </form>
-      </>
+      </div>
     )
   }
 }
@@ -1622,6 +1690,7 @@ function ChatBody(handle: Handle) {
 
 interface TerminalBodyProps {
   inst: ChatInstance
+  active: boolean
   onTerminalRun: (value: string) => void
 }
 
@@ -1631,26 +1700,28 @@ function TerminalBody(handle: Handle) {
   let bodyNode: HTMLDivElement | null = null
   let inputNode: HTMLInputElement | null = null
   let hasFocusedOnce = false
-  handle.queueTask(() => {
-    if (bodyNode) bodyNode.scrollTop = bodyNode.scrollHeight
-    // Autofocus the command input on first mount (e.g. when we swap from
-    // chat-mode into terminal-mode, or when a new chat window opens and the
-    // user presses Ctrl+C). Without this the user has to click the input
-    // before typing — which reads as "the input is broken".
-    if (inputNode && !hasFocusedOnce) {
-      inputNode.focus()
-      hasFocusedOnce = true
-    }
-  })
-  return (props: TerminalBodyProps) => {
+  let seenFocusToken = -1
+  let shouldRefocus = false
+
+  function queueTerminalFocus(inst: ChatInstance, active: boolean, force = false) {
     handle.queueTask(() => {
       if (bodyNode) bodyNode.scrollTop = bodyNode.scrollHeight
-      if (inputNode && !hasFocusedOnce) {
-        inputNode.focus()
+      // Autofocus the command input on first mount (e.g. when we swap from
+      // chat-mode into terminal-mode, or when a new chat window opens and the
+      // user presses Ctrl+C). Without this the user has to click the input
+      // before typing — which reads as "the input is broken".
+      if (inputNode && active && (force || shouldRefocus || !hasFocusedOnce || seenFocusToken !== inst.inputFocusToken)) {
+        inputNode.focus({ preventScroll: true })
         hasFocusedOnce = true
+        seenFocusToken = inst.inputFocusToken
+        shouldRefocus = false
       }
     })
+  }
+
+  return (props: TerminalBodyProps) => {
     const { inst } = props
+    queueTerminalFocus(inst, props.active)
     return (
       <div
         mix={[
@@ -1660,14 +1731,14 @@ function TerminalBody(handle: Handle) {
           on<HTMLDivElement>('click', (e) => {
             const t = e.target as HTMLElement
             if (t.tagName === 'INPUT') return
-            if (inputNode) inputNode.focus()
+            queueTerminalFocus(inst, props.active, true)
           }),
         ]}
       >
-        {inst.termLines.map((l) => {
+        {inst.termLines.map((l, i) => {
           if (l.kind === 'prompt') {
             return (
-              <div class="line">
+              <div key={`${inst.id}-term-${i}`} class="line">
                 <span class="g">visitor@noahOS</span>
                 <span class="d"> {l.cwd ?? '/'} </span>
                 <span class="g">$</span> {l.text}
@@ -1675,9 +1746,9 @@ function TerminalBody(handle: Handle) {
             )
           }
           if (l.kind === 'error') {
-            return <div class="line err">{l.text}</div>
+            return <div key={`${inst.id}-term-${i}`} class="line err">{l.text}</div>
           }
-          return <div class="line">{l.text}</div>
+          return <div key={`${inst.id}-term-${i}`} class="line">{l.text}</div>
         })}
         <form mix={[on<HTMLFormElement>('submit', (e) => {
           e.preventDefault()
@@ -1685,7 +1756,9 @@ function TerminalBody(handle: Handle) {
           if (!input) return
           const v = input.value
           input.value = ''
+          shouldRefocus = true
           props.onTerminalRun(v)
+          queueTerminalFocus(inst, props.active, true)
         })]}>
           <span class="g">visitor@noahOS</span>
           <span class="d"> {inst.termCwd} </span>
@@ -1709,6 +1782,7 @@ function TerminalBody(handle: Handle) {
 
 interface BrowserWindowProps {
   inst: BrowserInstance
+  active: boolean
   onFocus: () => void
   onClose: () => void
   onMini: () => void
@@ -1730,6 +1804,7 @@ function BrowserWindow() {
       <Win
         id={inst.id}
         state={inst}
+        active={props.active}
         browser
         onFocus={props.onFocus}
         onClose={props.onClose}
@@ -1840,6 +1915,7 @@ interface WinProps {
   id: string
   state: BaseWin
   title: string
+  active: boolean
   term?: boolean
   browser?: boolean
   onFocus: () => void
@@ -1856,9 +1932,10 @@ type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
 
 function Win() {
   return (props: WinProps) => {
-    const { state, title, term, browser, onFocus, onClose, onMini, onMax, onDrag, onResize, children } = props
+    const { state, title, active, term, browser, onFocus, onClose, onMini, onMax, onDrag, onResize, children } = props
     const cls =
       'win' +
+      (active ? ' active' : ' inactive') +
       (term ? ' term' : '') +
       (browser ? ' browser' : '') +
       (state.visible ? '' : ' hide') +
@@ -1890,8 +1967,16 @@ function Win() {
           const next: { x?: number; y?: number; w?: number; h?: number } = {}
           if (dir.includes('e')) next.w = origW + dx
           if (dir.includes('s')) next.h = origH + dy
-          if (dir.includes('w')) { next.w = origW - dx; next.x = origX + dx }
-          if (dir.includes('n')) { next.h = origH - dy; next.y = origY + dy }
+          if (dir.includes('w')) {
+            const w = Math.max(280, origW - dx)
+            next.w = w
+            next.x = origX + (origW - w)
+          }
+          if (dir.includes('n')) {
+            const h = Math.max(180, origH - dy)
+            next.h = h
+            next.y = origY + (origH - h)
+          }
           onResize(next)
         }
         const up = (u: PointerEvent) => {
@@ -1910,27 +1995,35 @@ function Win() {
       <div class={cls} style={style} mix={[on<HTMLElement, 'pointerdown'>('pointerdown', () => onFocus())]}>
         <div
           class="title"
-          mix={[on<HTMLElement, 'pointerdown'>('pointerdown', (ev) => {
-            const target = ev.target as HTMLElement
-            if (target.closest('.dots')) return
-            const pointerId = ev.pointerId
-            const startX = ev.clientX, startY = ev.clientY
-            const origX = state.x, origY = state.y
-            const move = (m: PointerEvent) => {
-              if (m.pointerId !== pointerId) return
-              onDrag(origX + m.clientX - startX, Math.max(32, origY + m.clientY - startY))
-            }
-            const up = (u: PointerEvent) => {
-              if (u.pointerId !== pointerId) return
-              window.removeEventListener('pointermove', move)
-              window.removeEventListener('pointerup', up)
-              window.removeEventListener('pointercancel', up)
-            }
-            window.addEventListener('pointermove', move)
-            window.addEventListener('pointerup', up)
-            window.addEventListener('pointercancel', up)
-            ev.preventDefault()
-          })]}
+          mix={[
+            on<HTMLElement, 'pointerdown'>('pointerdown', (ev) => {
+              const target = ev.target as HTMLElement
+              if (target.closest('.dots')) return
+              const pointerId = ev.pointerId
+              const startX = ev.clientX, startY = ev.clientY
+              const origX = state.x, origY = state.y
+              const move = (m: PointerEvent) => {
+                if (m.pointerId !== pointerId) return
+                onDrag(origX + m.clientX - startX, origY + m.clientY - startY)
+              }
+              const up = (u: PointerEvent) => {
+                if (u.pointerId !== pointerId) return
+                window.removeEventListener('pointermove', move)
+                window.removeEventListener('pointerup', up)
+                window.removeEventListener('pointercancel', up)
+              }
+              window.addEventListener('pointermove', move)
+              window.addEventListener('pointerup', up)
+              window.addEventListener('pointercancel', up)
+              ev.preventDefault()
+            }),
+            on<HTMLElement, 'dblclick'>('dblclick', (ev) => {
+              const target = ev.target as HTMLElement
+              if (target.closest('.dots')) return
+              ev.preventDefault()
+              onMax()
+            }),
+          ]}
         >
           <div class="dots">
             <button type="button" aria-label="close" mix={[on<HTMLButtonElement>('click', (e) => { e.stopPropagation(); onClose() })]}>×</button>
@@ -1939,7 +2032,18 @@ function Win() {
           </div>
           <div class="t">{title}</div>
         </div>
-        <div class="body">{children as never}</div>
+        <div class="body" mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', () => onFocus())]}>{children as never}</div>
+        {browser && !active && state.visible && !state.minimized && (
+          <div
+            class="activation-shield"
+            aria-hidden="true"
+            mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', (ev) => {
+              ev.preventDefault()
+              ev.stopPropagation()
+              onFocus()
+            })]}
+          />
+        )}
         {/* 8 resize handles — 4 edges + 4 corners */}
         <div class="resize n"  mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', beginResize('n'))]}  />
         <div class="resize s"  mix={[on<HTMLDivElement, 'pointerdown'>('pointerdown', beginResize('s'))]}  />
